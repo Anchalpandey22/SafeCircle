@@ -1,0 +1,878 @@
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { api } from './api';
+import { QUICK_ACTION_PRESETS, isActiveSosStatus } from './utils/constants';
+import LoginScreen from './components/LoginScreen';
+import Header from './components/Header';
+import Sidebar from './components/Sidebar';
+import OverviewTab from './components/OverviewTab';
+import SosMonitoringTab from './components/SosMonitoringTab';
+import EmergencyConvosTab from './components/EmergencyConvosTab';
+import ReportsTab from './components/ReportsTab';
+import ClustersTab from './components/ClustersTab';
+import UsersTab from './components/UsersTab';
+import NoticesTab from './components/NoticesTab';
+import ChatModerationTab from './components/ChatModerationTab';
+import PoliceStationsTab from './components/PoliceStationsTab';
+import AuditLogsTab from './components/AuditLogsTab';
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [token, setToken] = useState(localStorage.getItem('safecircle_admin_token'));
+  const [themeMode, setThemeMode] = useState(
+    () => localStorage.getItem('safecircle_admin_theme_v2') || 'light'
+  );
+  const [activeTab, setActiveTab] = useState('overview');
+  const [loading, setLoading] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [error, setError] = useState(null);
+  const [successMsg, setSuccessMsg] = useState(null);
+  const chatEndRef = useRef(null);
+
+  useEffect(() => {
+    try {
+      const meta = document.querySelector('meta[name="color-scheme"]');
+      if (meta) meta.setAttribute('content', themeMode);
+      localStorage.setItem('safecircle_admin_theme_v2', themeMode);
+    } catch (e) { }
+  }, [themeMode]);
+
+  // Login form state
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+
+  // City / Map state
+  const [localities, setLocalities] = useState([]);
+  const [cityCenter, setCityCenter] = useState(null);
+
+  // Overview state
+  const [overviewData, setOverviewData] = useState(null);
+
+  // Reports state & action modal
+  const [reports, setReports] = useState([]);
+  const [reportStatusFilter, setReportStatusFilter] = useState('ALL');
+  const [reportSearch, setReportSearch] = useState('');
+  const [actionModalReport, setActionModalReport] = useState(null);
+  const [actionStatus, setActionStatus] = useState('RESOLVED');
+  const [actionTakenText, setActionTakenText] = useState(QUICK_ACTION_PRESETS.RESOLVED);
+  const [actionNotesText, setActionNotesText] = useState('');
+  const [submittingReportAction, setSubmittingReportAction] = useState(false);
+
+  // Clusters state
+  const [clusters, setClusters] = useState([]);
+
+  // Users & Video KYC state
+  const [usersList, setUsersList] = useState([]);
+  const [userSearch, setUserSearch] = useState('');
+  const [userVerificationFilter, setUserVerificationFilter] = useState('ALL');
+  const [selectedUserToRestrict, setSelectedUserToRestrict] = useState(null);
+  const [restrictMinutes, setRestrictMinutes] = useState(60);
+  const [restrictReason, setRestrictReason] = useState('Repeated inappropriate messages');
+  const [kycSubmissions, setKycSubmissions] = useState([]);
+  const [pendingKycCount, setPendingKycCount] = useState(0);
+  const [kycFilter, setKycFilter] = useState('PENDING');
+  const [selectedKyc, setSelectedKyc] = useState(null);
+  const [kycReviewNotes, setKycReviewNotes] = useState('');
+  const [submittingKycReview, setSubmittingKycReview] = useState(false);
+  const [selectedUserDetails, setSelectedUserDetails] = useState(null);
+  const [loadingUserDetails, setLoadingUserDetails] = useState(false);
+
+  // Notices state
+  const [notices, setNotices] = useState([]);
+  const [noticeForm, setNoticeForm] = useState({ title: '', content: '', locality: '' });
+
+  // Chat Moderation state
+  const [reportedMessages, setReportedMessages] = useState([]);
+
+  // SOS state
+  const [sosAlerts, setSosAlerts] = useState([]);
+  const [selectedSosConvo, setSelectedSosConvo] = useState(null);
+  const [convoDetails, setConvoDetails] = useState(null);
+  const [sosReplyInput, setSosReplyInput] = useState('');
+  const [sendingSosReply, setSendingSosReply] = useState(false);
+  const [focusedSosId, setFocusedSosId] = useState(null);
+  const [sosMapFilter, setSosMapFilter] = useState('ACTIVE');
+  const [sosThreadFilter, setSosThreadFilter] = useState('LIVE');
+  const [showArchivedTranscript, setShowArchivedTranscript] = useState(false);
+
+  // Police stations state
+  const [stations, setStations] = useState([]);
+  const [flagModalStation, setFlagModalStation] = useState(null);
+  const [flagReason, setFlagReason] = useState('Phone number unreachable or office relocated');
+  const [showAddStationModal, setShowAddStationModal] = useState(false);
+  const [newStation, setNewStation] = useState({
+    stationId: '',
+    name: '',
+    city: '',
+    localityCode: '',
+    address: '',
+    phone: '',
+    latitude: '',
+    longitude: ''
+  });
+
+  // Audit Logs state
+  const [auditLogs, setAuditLogs] = useState([]);
+
+  const toggleTheme = () => setThemeMode((m) => (m === 'light' ? 'dark' : 'light'));
+
+  const showNotification = (msg) => {
+    setSuccessMsg(msg);
+    setTimeout(() => setSuccessMsg(null), 4500);
+  };
+
+  const handleLogout = useCallback(() => {
+    localStorage.removeItem('safecircle_admin_token');
+    setToken(null);
+    setUser(null);
+  }, []);
+
+  const loadCurrentUser = useCallback(async () => {
+    try {
+      const me = await api.getMe();
+      const loadedUser = me?.data?.user || me?.data;
+      if (loadedUser) {
+        setUser(loadedUser);
+      } else {
+        handleLogout();
+      }
+    } catch (err) {
+      handleLogout();
+    }
+  }, [handleLogout]);
+
+  useEffect(() => {
+    if (token) {
+      loadCurrentUser();
+    }
+  }, [token, loadCurrentUser]);
+
+  const detectOfficerCityGps = async () => {
+    try {
+      if (navigator?.geolocation) {
+        const pos = await new Promise((resolve, reject) =>
+          navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 4000 })
+        );
+        setCityCenter({
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          name: 'My Current City GPS'
+        });
+        setFocusedSosId(null);
+        showNotification('Map centered on your current city GPS');
+        return;
+      }
+    } catch (e) { }
+
+    try {
+      const ipRes = await fetch('https://ipwho.is/');
+      if (ipRes.ok) {
+        const d = await ipRes.json();
+        if (d?.latitude && d?.longitude) {
+          setCityCenter({
+            latitude: Number(d.latitude),
+            longitude: Number(d.longitude),
+            name: [d.city, d.region].filter(Boolean).join(', ') || 'Current City'
+          });
+          setFocusedSosId(null);
+        }
+      }
+    } catch (e) { }
+  };
+
+  useEffect(() => {
+    if (!user) return;
+    if (user.locality?.centerLatitude && user.locality?.centerLongitude) {
+      setCityCenter({
+        latitude: Number(user.locality.centerLatitude),
+        longitude: Number(user.locality.centerLongitude),
+        name: user.locality.name || 'Assigned City'
+      });
+    } else {
+      detectOfficerCityGps();
+    }
+
+    api
+      .getLocalities()
+      .then((res) => {
+        if (Array.isArray(res?.localities)) {
+          setLocalities(res.localities);
+          if (res.localities.length > 0) {
+            setNoticeForm((prev) => ({
+              ...prev,
+              locality: prev.locality || user.locality?._id || res.localities[0]._id
+            }));
+          }
+          if (!user.locality?.centerLatitude && res.localities.length > 0) {
+            const first = res.localities[0];
+            setCityCenter(
+              (prev) =>
+                prev || {
+                  latitude: first.centerLatitude,
+                  longitude: first.centerLongitude,
+                  name: first.name
+                }
+            );
+          }
+        }
+      })
+      .catch(() => { });
+  }, [user]);
+
+  const fetchTabData = useCallback(
+    async (tab) => {
+      setError(null);
+      try {
+        if (tab === 'overview') {
+          const [ov, sosData, stData] = await Promise.all([
+            api.getOverview(),
+            api.getSosAlerts(),
+            api.getPoliceStations()
+          ]);
+          setOverviewData(ov);
+          if (typeof ov?.stats?.pendingKycCount === 'number') {
+            setPendingKycCount(ov.stats.pendingKycCount);
+          }
+          if (sosData?.alerts) setSosAlerts(sosData.alerts);
+          if (stData?.stations) setStations(stData.stations);
+        } else if (tab === 'reports') {
+          const data = await api.getReports({ limit: 50 });
+          setReports(data?.reports || []);
+        } else if (tab === 'clusters') {
+          const data = await api.getClusters();
+          setClusters(data?.clusters || []);
+        } else if (tab === 'users') {
+          const params = { search: userSearch || undefined };
+          if (userVerificationFilter !== 'ALL') {
+            params.verificationStatus = userVerificationFilter;
+          }
+          const [data, kycData] = await Promise.all([
+            api.getUsers(params),
+            api.getKycSubmissions({ status: kycFilter })
+          ]);
+          setUsersList(data?.users || []);
+          setKycSubmissions(kycData?.submissions || []);
+          if (typeof kycData?.pendingCount === 'number') {
+            setPendingKycCount(kycData.pendingCount);
+          }
+        } else if (tab === 'notices') {
+          const data = await api.getNotices({});
+          setNotices(data?.notices || []);
+        } else if (tab === 'chat_moderation') {
+          const data = await api.getReportedMessages();
+          setReportedMessages(data?.messages || []);
+        } else if (tab === 'sos_monitoring' || tab === 'emergency_convos') {
+          const [data, stData] = await Promise.all([
+            api.getSosAlerts(),
+            api.getPoliceStations()
+          ]);
+          setSosAlerts(data?.alerts || []);
+          if (stData?.stations) setStations(stData.stations);
+        } else if (tab === 'police_stations') {
+          const data = await api.getPoliceStations();
+          setStations(data?.stations || []);
+        } else if (tab === 'audit_logs') {
+          const data = await api.getAuditLogs();
+          setAuditLogs(data?.logs || []);
+        }
+      } catch (err) {
+        setError(err.response?.data?.message || err.message || 'Failed to load ' + tab);
+      }
+    },
+    [userSearch, userVerificationFilter, kycFilter]
+  );
+
+  useEffect(() => {
+    if (user) {
+      fetchTabData(activeTab);
+    }
+  }, [activeTab, user, fetchTabData]);
+
+  // Live SOS & overview polling every 4 seconds (paused when browser tab is hidden)
+  useEffect(() => {
+    if (!user) return;
+    const pollLive = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      try {
+        const [sosRes, ovRes, convoRes] = await Promise.all([
+          api.getSosAlerts(),
+          activeTab === 'overview' ? api.getOverview() : Promise.resolve(null),
+          activeTab === 'emergency_convos' && selectedSosConvo
+            ? api.getSosConversation(selectedSosConvo).catch(() => null)
+            : Promise.resolve(null)
+        ]);
+        if (sosRes?.alerts) setSosAlerts(sosRes.alerts);
+        if (ovRes) setOverviewData(ovRes);
+        if (convoRes) {
+          if (
+            sosThreadFilter === 'LIVE' &&
+            ['CLOSED', 'CANCELLED'].includes(convoRes.alert?.status)
+          ) {
+            setSelectedSosConvo(null);
+            setConvoDetails(null);
+            setShowArchivedTranscript(false);
+          } else {
+            setConvoDetails(convoRes);
+          }
+        }
+      } catch (e) { }
+    };
+    const timer = setInterval(pollLive, 4000);
+    return () => clearInterval(timer);
+  }, [user, activeTab, selectedSosConvo, sosThreadFilter]);
+
+  const handleLogin = async (e) => {
+    e?.preventDefault();
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await api.login(emailInput, passwordInput);
+      const loggedUser = res?.data?.user || res?.user;
+      if (loggedUser && !['MODERATOR', 'POLICE_ADMIN'].includes(loggedUser.role)) {
+        setError('Access denied: Please sign in with a Police Admin or Moderator account.');
+        return;
+      }
+      const authToken = res.token || res.data?.token;
+      if (authToken) {
+        localStorage.setItem('safecircle_admin_token', authToken);
+        setToken(authToken);
+        setUser(loggedUser || { email: emailInput, role: 'POLICE_ADMIN' });
+        showNotification('Signed in as ' + (loggedUser?.fullName || emailInput));
+      } else {
+        setError('Login failed: Token not received');
+      }
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Authentication error');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Report verification / Action / Resolution
+  const openReportActionModal = (report, presetStatus = 'RESOLVED') => {
+    setActionModalReport(report);
+    setActionStatus(presetStatus);
+    setActionTakenText(QUICK_ACTION_PRESETS[presetStatus] || report.actionTaken || '');
+    setActionNotesText(report.resolutionNotes || '');
+  };
+
+  const handleQuickVerifyReport = async (report) => {
+    if (['COMMUNITY_VERIFIED', 'UNDER_REVIEW', 'RESOLVED'].includes(report.reportStatus)) return;
+    try {
+      const res = await api.updateReportStatus(
+        report._id,
+        'COMMUNITY_VERIFIED',
+        QUICK_ACTION_PRESETS.COMMUNITY_VERIFIED,
+        'Verified via Police & Moderator Portal'
+      );
+      const updated = res?.data?.report;
+      if (updated) {
+        setReports((prev) => prev.map((r) => (r._id === updated._id ? updated : r)));
+      }
+      showNotification('Report verified once and synced to citizen app.');
+      if (activeTab === 'overview') fetchTabData('overview');
+    } catch (err) {
+      setError(err.response?.data?.message || err.message);
+    }
+  };
+
+  const handleSubmitReportAction = async (e) => {
+    e.preventDefault();
+    if (!actionModalReport || submittingReportAction) return;
+    setSubmittingReportAction(true);
+    try {
+      const res = await api.updateReportStatus(
+        actionModalReport._id,
+        actionStatus,
+        actionTakenText,
+        actionNotesText
+      );
+      const updated = res?.data?.report;
+      if (updated) {
+        setReports((prev) => prev.map((r) => (r._id === updated._id ? updated : r)));
+      }
+      showNotification(
+        `Report updated to ${actionStatus.replace(/_/g, ' ')} and visible on citizen app.`
+      );
+      setActionModalReport(null);
+      fetchTabData('reports');
+    } catch (err) {
+      setError(err.response?.data?.message || err.message);
+    } finally {
+      setSubmittingReportAction(false);
+    }
+  };
+
+  // Cluster lifecycle action
+  const handleClusterStatusUpdate = async (clusterId, nextStatus) => {
+    try {
+      await api.updateClusterStatus(
+        clusterId,
+        nextStatus,
+        `Updated to ${nextStatus} by ${user?.role || 'Authority'}`
+      );
+      showNotification(`Cluster updated to ${nextStatus}`);
+      fetchTabData('clusters');
+    } catch (err) {
+      setError(err.response?.data?.message || err.message);
+    }
+  };
+
+  // Citizen Verification / Restriction
+  const handleToggleUserVerification = async (targetUser, nextStatus) => {
+    try {
+      await api.verifyUser(
+        targetUser._id,
+        nextStatus,
+        nextStatus === 'VERIFIED' ? 'Approved by Authority Console' : 'Revoked by Moderator'
+      );
+      showNotification(`${targetUser.fullName || targetUser.email} set to ${nextStatus}`);
+      fetchTabData('users');
+    } catch (err) {
+      setError(err.response?.data?.message || err.message);
+    }
+  };
+
+  const handleRestrict = async () => {
+    if (!selectedUserToRestrict) return;
+    try {
+      await api.restrictUser(selectedUserToRestrict._id, restrictMinutes, restrictReason);
+      showNotification(
+        restrictMinutes > 0
+          ? `User restricted from messaging for ${restrictMinutes} minutes`
+          : 'User messaging restriction lifted'
+      );
+      setSelectedUserToRestrict(null);
+      fetchTabData('users');
+    } catch (err) {
+      setError(err.response?.data?.message || err.message);
+    }
+  };
+
+  const handleReviewKyc = async (decision) => {
+    if (!selectedKyc) return;
+    const notes = kycReviewNotes.trim();
+    if (decision === 'REJECTED' && !notes) {
+      setError('Please enter a clear reason before rejecting a Video KYC submission.');
+      return;
+    }
+    try {
+      setSubmittingKycReview(true);
+      await api.reviewKycSubmission(selectedKyc._id, decision, notes);
+      showNotification(
+        decision === 'APPROVED'
+          ? `Police Verified: ${selectedKyc.fullName} is now a VERIFIED citizen`
+          : `Video KYC rejected for ${selectedKyc.fullName}`
+      );
+      setSelectedKyc(null);
+      setKycReviewNotes('');
+      fetchTabData('users');
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Failed to review KYC');
+    } finally {
+      setSubmittingKycReview(false);
+    }
+  };
+
+  const handleInspectUser = async (userId) => {
+    if (!userId) return;
+    try {
+      setLoadingUserDetails(true);
+      const data = await api.getUserDetails(userId);
+      setSelectedUserDetails(data);
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Failed to load user KYC details');
+    } finally {
+      setLoadingUserDetails(false);
+    }
+  };
+
+  const handleLiftRestriction = async (u) => {
+    try {
+      await api.restrictUser(u._id, 0, 'Restriction lifted by Moderator');
+      showNotification(`Restriction lifted for ${u.fullName || u.email}`);
+      fetchTabData('users');
+    } catch (err) {
+      setError(err.response?.data?.message || err.message);
+    }
+  };
+
+  // Notices
+  const handlePublishNotice = async (e) => {
+    e.preventDefault();
+    if (!noticeForm.title.trim() || !noticeForm.content.trim()) return;
+    try {
+      await api.createNotice(noticeForm);
+      showNotification('Official Safety Bulletin published to neighborhood feed.');
+      setNoticeForm((prev) => ({ ...prev, title: '', content: '' }));
+      fetchTabData('notices');
+    } catch (err) {
+      setError(err.response?.data?.message || err.message);
+    }
+  };
+
+  const handleDeleteMessage = async (msgId) => {
+    if (!window.confirm('Are you sure you want to delete this message?')) return;
+    try {
+      await api.deleteChatMessage(msgId, 'Violates community guidelines / Spam');
+      showNotification('Message deleted and removed from group feed');
+      fetchTabData('chat_moderation');
+    } catch (err) {
+      setError(err.response?.data?.message || err.message);
+    }
+  };
+
+  const handleFlagStation = async () => {
+    if (!flagModalStation) return;
+    try {
+      const newFlagState = !flagModalStation.isFlaggedOutdated;
+      await api.flagPoliceStation(
+        flagModalStation._id || flagModalStation.stationId,
+        newFlagState,
+        flagReason
+      );
+      showNotification(
+        `Station "${flagModalStation.name}" ${newFlagState ? 'flagged as outdated' : 'flag cleared'
+        }`
+      );
+      setFlagModalStation(null);
+      fetchTabData('police_stations');
+    } catch (err) {
+      setError(err.response?.data?.message || err.message);
+    }
+  };
+
+  const handleCreateStation = async (e) => {
+    e.preventDefault();
+    try {
+      await api.createPoliceStation(newStation);
+      showNotification(`Station "${newStation.name}" created and verified`);
+      setShowAddStationModal(false);
+      fetchTabData('police_stations');
+    } catch (err) {
+      setError(err.response?.data?.message || err.message);
+    }
+  };
+
+  const openEmergencyConvo = async (alertId) => {
+    setSelectedSosConvo(alertId);
+    setShowArchivedTranscript(false);
+    try {
+      const data = await api.getSosConversation(alertId);
+      setConvoDetails(data);
+    } catch (err) {
+      setError(err.response?.data?.message || err.message);
+    }
+  };
+
+  const handleRespondToSos = async (sosId) => {
+    try {
+      await api.respondToSos(
+        sosId,
+        'Official police/moderator responder acknowledged & dispatched.'
+      );
+      showNotification('SOS acknowledged — unit dispatch status sent to citizen.');
+      fetchTabData(activeTab);
+      if (selectedSosConvo === sosId) openEmergencyConvo(sosId);
+    } catch (err) {
+      setError(err.response?.data?.message || err.message);
+    }
+  };
+
+  const handleSendSosReply = async (e) => {
+    e.preventDefault();
+    if (!selectedSosConvo || !sosReplyInput.trim() || sendingSosReply) return;
+    setSendingSosReply(true);
+    try {
+      const replyText = sosReplyInput.trim();
+      await api.sendSosMessage(selectedSosConvo, replyText);
+      setSosReplyInput('');
+      showNotification('Emergency message sent to citizen.');
+      await openEmergencyConvo(selectedSosConvo);
+    } catch (err) {
+      setError(err.response?.data?.message || err.message || 'Failed to send reply.');
+    } finally {
+      setSendingSosReply(false);
+    }
+  };
+
+  const handleResolveSos = async (sosId) => {
+    try {
+      await api.closeSosAlert(sosId);
+      showNotification('SOS emergency marked as CLOSED.');
+      fetchTabData(activeTab);
+      if (selectedSosConvo === sosId) {
+        if (sosThreadFilter === 'LIVE') {
+          setSelectedSosConvo(null);
+          setConvoDetails(null);
+          setShowArchivedTranscript(false);
+        } else {
+          openEmergencyConvo(sosId);
+        }
+      }
+    } catch (err) {
+      setError(err.response?.data?.message || err.message);
+    }
+  };
+
+  const activeSosAlerts = sosAlerts.filter((a) => isActiveSosStatus(a.status));
+  const closedSosAlerts = sosAlerts.filter((a) => ['CLOSED', 'CANCELLED'].includes(a.status));
+
+  // Auto-select latest LIVE SOS thread when visiting Emergency Threads tab if none selected
+  useEffect(() => {
+    if (
+      activeTab === 'emergency_convos' &&
+      !selectedSosConvo &&
+      sosThreadFilter === 'LIVE' &&
+      activeSosAlerts.length > 0
+    ) {
+      const firstActive = activeSosAlerts[0];
+      if (firstActive?._id) {
+        openEmergencyConvo(firstActive._id);
+      }
+    }
+  }, [activeTab, selectedSosConvo, sosThreadFilter, activeSosAlerts.length]);
+
+  useEffect(() => {
+    if (convoDetails?.messages?.length > 0) {
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [convoDetails?.messages?.length, selectedSosConvo]);
+
+  const filteredReports = reports.filter((r) => {
+    const matchStatus = reportStatusFilter === 'ALL' || r.reportStatus === reportStatusFilter;
+    const q = reportSearch.trim().toLowerCase();
+    const matchSearch =
+      !q ||
+      (r.category || '').toLowerCase().includes(q) ||
+      (r.sanitizedDescription || r.description || '').toLowerCase().includes(q) ||
+      (r.locality?.name || '').toLowerCase().includes(q);
+    return matchStatus && matchSearch;
+  });
+
+  if (!token || !user) {
+    return (
+      <LoginScreen
+        themeMode={themeMode}
+        onToggleTheme={toggleTheme}
+        error={error}
+        emailInput={emailInput}
+        setEmailInput={setEmailInput}
+        passwordInput={passwordInput}
+        setPasswordInput={setPasswordInput}
+        loading={loading}
+        onSubmit={handleLogin}
+      />
+    );
+  }
+
+  return (
+    <div className="min-h-screen sc-shell flex flex-col font-sans">
+      <Header
+        user={user}
+        cityCenter={cityCenter}
+        activeSosCount={activeSosAlerts.length}
+        themeMode={themeMode}
+        onToggleTheme={toggleTheme}
+        onToggleMobileMenu={() => setMobileMenuOpen((v) => !v)}
+        onLogout={handleLogout}
+      />
+
+      {/* Banners */}
+      {successMsg && (
+        <div className="bg-emerald-50 border-b border-emerald-200 text-emerald-800 px-6 py-2 text-xs font-medium flex justify-between items-center">
+          <span>✓ {successMsg}</span>
+          <button onClick={() => setSuccessMsg(null)} className="font-bold">
+            ×
+          </button>
+        </div>
+      )}
+      {error && (
+        <div className="bg-rose-50 border-b border-[#FF6766] text-[#CA2851] px-6 py-2 text-xs font-medium flex justify-between items-center">
+          <span>⚠ {error}</span>
+          <button onClick={() => setError(null)} className="font-bold">
+            ×
+          </button>
+        </div>
+      )}
+
+      {/* Main Body */}
+      <div className="flex-1 flex overflow-hidden relative">
+        <Sidebar
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          mobileMenuOpen={mobileMenuOpen}
+          setMobileMenuOpen={setMobileMenuOpen}
+          activeSosCount={activeSosAlerts.length}
+          pendingKycCount={pendingKycCount}
+        />
+
+        <main className="flex-1 overflow-y-auto p-3 sm:p-6 sc-shell">
+          {activeTab === 'overview' && (
+            <OverviewTab
+              localities={localities}
+              cityCenter={cityCenter}
+              setCityCenter={setCityCenter}
+              detectOfficerCityGps={detectOfficerCityGps}
+              activeSosAlerts={activeSosAlerts}
+              stations={stations}
+              focusedSosId={focusedSosId}
+              setFocusedSosId={setFocusedSosId}
+              overviewData={overviewData}
+              setActiveTab={setActiveTab}
+              handleRespondToSos={handleRespondToSos}
+              handleResolveSos={handleResolveSos}
+              openEmergencyConvo={openEmergencyConvo}
+              openReportActionModal={openReportActionModal}
+            />
+          )}
+
+          {activeTab === 'sos_monitoring' && (
+            <SosMonitoringTab
+              sosMapFilter={sosMapFilter}
+              setSosMapFilter={setSosMapFilter}
+              activeSosAlerts={activeSosAlerts}
+              sosAlerts={sosAlerts}
+              stations={stations}
+              cityCenter={cityCenter}
+              focusedSosId={focusedSosId}
+              setFocusedSosId={setFocusedSosId}
+              onRefresh={() => fetchTabData('sos_monitoring')}
+              handleRespondToSos={handleRespondToSos}
+              handleResolveSos={handleResolveSos}
+              onOpenConvo={(sosId) => {
+                setActiveTab('emergency_convos');
+                setSosThreadFilter('LIVE');
+                openEmergencyConvo(sosId);
+              }}
+            />
+          )}
+
+          {activeTab === 'emergency_convos' && (
+            <EmergencyConvosTab
+              activeSosAlerts={activeSosAlerts}
+              closedSosAlerts={closedSosAlerts}
+              sosThreadFilter={sosThreadFilter}
+              setSosThreadFilter={setSosThreadFilter}
+              selectedSosConvo={selectedSosConvo}
+              setSelectedSosConvo={setSelectedSosConvo}
+              convoDetails={convoDetails}
+              setConvoDetails={setConvoDetails}
+              showArchivedTranscript={showArchivedTranscript}
+              setShowArchivedTranscript={setShowArchivedTranscript}
+              openEmergencyConvo={openEmergencyConvo}
+              handleRespondToSos={handleRespondToSos}
+              handleResolveSos={handleResolveSos}
+              sosReplyInput={sosReplyInput}
+              setSosReplyInput={setSosReplyInput}
+              sendingSosReply={sendingSosReply}
+              handleSendSosReply={handleSendSosReply}
+              chatEndRef={chatEndRef}
+              onSyncThreads={() => fetchTabData('emergency_convos')}
+            />
+          )}
+
+          {activeTab === 'reports' && (
+            <ReportsTab
+              filteredReports={filteredReports}
+              reportStatusFilter={reportStatusFilter}
+              setReportStatusFilter={setReportStatusFilter}
+              reportSearch={reportSearch}
+              setReportSearch={setReportSearch}
+              onRefresh={() => fetchTabData('reports')}
+              handleQuickVerifyReport={handleQuickVerifyReport}
+              openReportActionModal={openReportActionModal}
+              actionModalReport={actionModalReport}
+              setActionModalReport={setActionModalReport}
+              actionStatus={actionStatus}
+              setActionStatus={setActionStatus}
+              actionTakenText={actionTakenText}
+              setActionTakenText={setActionTakenText}
+              actionNotesText={actionNotesText}
+              setActionNotesText={setActionNotesText}
+              submittingReportAction={submittingReportAction}
+              handleSubmitReportAction={handleSubmitReportAction}
+            />
+          )}
+
+          {activeTab === 'clusters' && (
+            <ClustersTab
+              clusters={clusters}
+              onRefresh={() => fetchTabData('clusters')}
+              handleClusterStatusUpdate={handleClusterStatusUpdate}
+            />
+          )}
+
+          {activeTab === 'users' && (
+            <UsersTab
+              pendingKycCount={pendingKycCount}
+              kycFilter={kycFilter}
+              setKycFilter={setKycFilter}
+              kycSubmissions={kycSubmissions}
+              selectedKyc={selectedKyc}
+              setSelectedKyc={setSelectedKyc}
+              kycReviewNotes={kycReviewNotes}
+              setKycReviewNotes={setKycReviewNotes}
+              submittingKycReview={submittingKycReview}
+              handleReviewKyc={handleReviewKyc}
+              userVerificationFilter={userVerificationFilter}
+              setUserVerificationFilter={setUserVerificationFilter}
+              userSearch={userSearch}
+              setUserSearch={setUserSearch}
+              usersList={usersList}
+              onRefresh={() => fetchTabData('users')}
+              handleInspectUser={handleInspectUser}
+              loadingUserDetails={loadingUserDetails}
+              selectedUserDetails={selectedUserDetails}
+              setSelectedUserDetails={setSelectedUserDetails}
+              handleToggleUserVerification={handleToggleUserVerification}
+              handleLiftRestriction={handleLiftRestriction}
+              selectedUserToRestrict={selectedUserToRestrict}
+              setSelectedUserToRestrict={setSelectedUserToRestrict}
+              restrictMinutes={restrictMinutes}
+              setRestrictMinutes={setRestrictMinutes}
+              restrictReason={restrictReason}
+              setRestrictReason={setRestrictReason}
+              handleRestrict={handleRestrict}
+              setError={setError}
+            />
+          )}
+
+          {activeTab === 'notices' && (
+            <NoticesTab
+              noticeForm={noticeForm}
+              setNoticeForm={setNoticeForm}
+              localities={localities}
+              notices={notices}
+              handlePublishNotice={handlePublishNotice}
+            />
+          )}
+
+          {activeTab === 'chat_moderation' && (
+            <ChatModerationTab
+              reportedMessages={reportedMessages}
+              handleDeleteMessage={handleDeleteMessage}
+            />
+          )}
+
+          {activeTab === 'police_stations' && (
+            <PoliceStationsTab
+              stations={stations}
+              flagModalStation={flagModalStation}
+              setFlagModalStation={setFlagModalStation}
+              flagReason={flagReason}
+              setFlagReason={setFlagReason}
+              handleFlagStation={handleFlagStation}
+              showAddStationModal={showAddStationModal}
+              setShowAddStationModal={setShowAddStationModal}
+              newStation={newStation}
+              setNewStation={setNewStation}
+              handleCreateStation={handleCreateStation}
+            />
+          )}
+
+          {activeTab === 'audit_logs' && <AuditLogsTab auditLogs={auditLogs} />}
+        </main>
+      </div>
+    </div>
+  );
+}
